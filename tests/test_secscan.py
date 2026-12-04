@@ -158,5 +158,104 @@ class Cli(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
 
 
+class Baseline(unittest.TestCase):
+    ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+
+    def new_ids(self, d, *extra):
+        code, out = run_cli("scan", str(d), "-f", "json", *extra)
+        return code, json.loads(out)
+
+    def test_write_then_apply_hides_known_and_exits_zero(self):
+        d = make_repo({"a.py": f'K = "{AWS}"\n'})
+        code, out = run_cli("scan", str(d), "--write-baseline", str(d / "base.json"))
+        self.assertEqual(code, 0, out)
+        base = (d / "base.json").read_text("utf-8")
+        data = json.loads(base)
+        self.assertEqual(data["findings"][0]["rule"], "SEC-001")
+        self.assertEqual(data["findings"][0]["file"], "a.py")
+        self.assertNotIn(AWS, base)
+        self.assertNotIn(AWS[4:12], base)
+        self.assertNotIn("\"line\"", base)
+        code, data = self.new_ids(d, "--baseline", str(d / "base.json"))
+        self.assertEqual(code, 0)
+        self.assertEqual(data["findings"], [])
+        self.assertEqual(data["meta"]["baseline"]["suppressed"], 1)
+        self.assertEqual(data["meta"]["baseline"]["new"], 0)
+        self.assertEqual(run_cli("scan", str(d))[0], 1)  # without baseline it still fails
+
+    def test_only_new_findings_fail_and_are_reported(self):
+        d = make_repo({"a.py": f'K = "{AWS}"\n'})
+        run_cli("scan", str(d), "--write-baseline", str(d / "base.json"))
+        (d / "b.py").write_text(f'T = "{GH}"\n', "utf-8")
+        code, data = self.new_ids(d, "--baseline", str(d / "base.json"))
+        self.assertEqual(code, 1)
+        self.assertEqual({f["file"] for f in data["findings"]}, {"b.py"})
+        self.assertEqual((data["meta"]["baseline"]["suppressed"], data["meta"]["baseline"]["new"]), (1, 1))
+        code, out = run_cli("scan", str(d), "--baseline", str(d / "base.json"))
+        self.assertIn("1 known finding(s) suppressed, 1 new", out)
+
+    def test_line_shift_and_whitespace_do_not_break_fingerprint(self):
+        d = make_repo({"a.py": f'K = "{AWS}"\n'})
+        run_cli("scan", str(d), "--write-baseline", str(d / "base.json"))
+        (d / "a.py").write_text(f'# new header\nimport os\n\n\nK  =  "{AWS}"\n', "utf-8")
+        code, data = self.new_ids(d, "--baseline", str(d / "base.json"))
+        self.assertEqual((code, data["findings"]), (0, []))
+
+    def test_extra_copy_of_known_line_and_other_file_are_new(self):
+        d = make_repo({"a.py": f'K = "{AWS}"\n'})
+        run_cli("scan", str(d), "--write-baseline", str(d / "base.json"))
+        (d / "a.py").write_text(f'K = "{AWS}"\nK = "{AWS}"\n', "utf-8")
+        code, data = self.new_ids(d, "--baseline", str(d / "base.json"))
+        self.assertEqual((code, len(data["findings"])), (1, 1))
+        (d / "a.py").write_text(f'K = "{AWS}"\n', "utf-8")
+        (d / "c.py").write_text(f'K = "{AWS}"\n', "utf-8")
+        code, data = self.new_ids(d, "--baseline", str(d / "base.json"))
+        self.assertEqual((code, [f["file"] for f in data["findings"]]), (1, ["c.py"]))
+
+    def test_fixed_finding_stays_gone_and_bad_baseline_is_error(self):
+        d = make_repo({"a.py": f'K = "{AWS}"\n'})
+        run_cli("scan", str(d), "--write-baseline", str(d / "base.json"))
+        (d / "a.py").write_text("K = None\n", "utf-8")
+        self.assertEqual(self.new_ids(d, "--baseline", str(d / "base.json"))[0], 0)
+        (d / "bad.json").write_text("not json", "utf-8")
+        self.assertEqual(run_cli("scan", str(d), "--baseline", str(d / "bad.json"))[0], 2)
+        self.assertEqual(run_cli("scan", str(d), "--baseline", str(d / "missing.json"))[0], 2)
+
+    def test_baseline_with_history(self):
+        d = make_repo({"a.py": f'K = "{AWS}"\n'}, git=True)
+        subprocess.run(["git", *self.ENV, "commit", "-qm", "add"], cwd=d, check=True)
+        (d / "a.py").write_text("K = None\n", "utf-8")
+        subprocess.run(["git", *self.ENV, "commit", "-qam", "rm"], cwd=d, check=True)
+        code, out = run_cli("scan", str(d), "--history", "--write-baseline", str(d / "base.json"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("SEC-001", [e["rule"] for e in json.loads((d / "base.json").read_text("utf-8"))["findings"]])
+        code, data = self.new_ids(d, "--history", "--baseline", str(d / "base.json"))
+        self.assertEqual((code, data["findings"]), (0, []))
+        self.assertEqual(self.new_ids(d, "--history")[0], 1)
+        # a different leaked secret appearing later in history is new
+        (d / "z.py").write_text(f'T = "{GH}"\n', "utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+        subprocess.run(["git", *self.ENV, "commit", "-qm", "z"], cwd=d, check=True)
+        (d / "z.py").unlink()
+        subprocess.run(["git", *self.ENV, "commit", "-qam", "rm z"], cwd=d, check=True)
+        code, data = self.new_ids(d, "--history", "--baseline", str(d / "base.json"))
+        self.assertEqual((code, [f["file"] for f in data["findings"]]), (1, ["z.py"]))
+
+    def test_baseline_with_staged(self):
+        d = make_repo({"old.py": "x = 1\n"}, git=True)
+        subprocess.run(["git", *self.ENV, "commit", "-qm", "x"], cwd=d, check=True)
+        (d / "leak.py").write_text(f'K = "{AWS}"\n', "utf-8")
+        subprocess.run(["git", "add", "leak.py"], cwd=d, check=True)
+        self.assertEqual(self.new_ids(d, "--staged")[0], 1)
+        base = d.parent / (d.name + "-base.json")
+        self.assertEqual(run_cli("scan", str(d), "--staged", "--write-baseline", str(base))[0], 0)
+        code, data = self.new_ids(d, "--staged", "--baseline", str(base))
+        self.assertEqual((code, data["findings"]), (0, []))
+        (d / "leak2.py").write_text(f'T = "{GH}"\n', "utf-8")
+        subprocess.run(["git", "add", "leak2.py"], cwd=d, check=True)
+        code, data = self.new_ids(d, "--staged", "--baseline", str(base))
+        self.assertEqual((code, [f["file"] for f in data["findings"]]), (1, ["leak2.py"]))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -93,7 +93,23 @@ The checklist numbers refer to [docs/CHECKLIST-198.md](docs/CHECKLIST-198.md), t
 
 * Per line: add `secscan:ignore` in a comment on that line.
 * Per path: list globs in a `.secscanignore` file in the repo root (one per line, `dir/` for folders).
+* Known findings in bulk: a [baseline file](#baseline-hide-known-findings-fail-only-on-new-ones).
 * Per run: `--exclude "legacy/*"`, `--min-severity medium`, `--fail-on critical`, `--no-rsa`.
+
+### Baseline: hide known findings, fail only on new ones
+
+Adopting the scanner on an old codebase? Record what is there today and fail only on what comes later:
+
+```sh
+python secscan.py --history --write-baseline .secscan-baseline.json   # once; commit the file
+python secscan.py --history --baseline .secscan-baseline.json         # CI / daily use
+```
+
+* Each finding gets a stable fingerprint: a hash of **rule id + file path + the whitespace-normalised, masked snippet**. Line numbers and commit ids are not part of it, so adding code above a finding or finding the same leaked line in another commit keeps it matched. Secret values are never stored (the snippet is already masked before hashing, and the file lists only fingerprint, rule id, file and count).
+* The baseline hides up to the recorded number of copies of a fingerprint; an extra copy, a finding in another file (including a renamed file) or a changed line counts as new. Findings that are fixed simply disappear from the baseline's effect.
+* The report says how many findings were suppressed and how many are new (`meta.baseline` in JSON). The exit code (`--fail-on`) looks at the new findings only. `--write-baseline` itself exits 0.
+* Works together with `--history` and `--staged` (a baseline written with `--staged` only contains staged findings; use the same flags when writing and reading). The RSA inventory is informational and not baselined. The GitHub Action takes a `baseline:` input.
+* Re-run `--write-baseline` to accept new findings deliberately; review the diff of the baseline file in code review.
 
 ## The AI audit
 
