@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -545,6 +546,9 @@ def render_text(findings, meta, color, limit=4) -> str:
         for rule_, _, fs in rsa:
             out.append(f"    {rule_.id} {rule_.title}: {len(fs)} hit(s), e.g. {loc(fs[0])}")
         out.append("")
+    if meta.get("baseline"):
+        b = meta["baseline"]
+        out.append(f"Baseline {b['file']}: {b['suppressed']} known finding(s) suppressed, {b['new']} new.")
     c = counts(findings)
     out.append("Summary: " + " | ".join(paint(f"{s} {c[s]}", COLORS[s], color) for s in SEVERITIES[:4]))
     out.append("Next: AI deep audit -> python secscan.py prompt  |  details -> -o report.md  |  block commits -> python secscan.py hook")
@@ -561,6 +565,9 @@ def render_md(findings, meta) -> str:
          "Absence of findings does not mean the project is secure.", "",
          "## Summary", "", "| Critical | High | Medium | Low |", "|---|---|---|---|",
          f"| {c['critical']} | {c['high']} | {c['medium']} | {c['low']} |", ""]
+    if meta.get("baseline"):
+        b = meta["baseline"]
+        L += [f"Baseline `{b['file']}`: {b['suppressed']} known finding(s) suppressed, **{b['new']} new**.", ""]
     for title, kinds in (("Findings", None),):
         sec = [t for t in group(findings) if t[0].kind != "rsa"]
         L.append(f"## {title}")
@@ -619,15 +626,90 @@ def render_sarif(findings, meta) -> str:
     }, indent=2)
 
 
+# ============================================================================ baseline
+BASELINE_VERSION = 1
+
+
+def fingerprint(f: Finding) -> str:
+    """Stable id of a finding: rule + file + whitespace-normalised *masked* snippet.
+
+    No line number (edits above a finding must not change it) and no commit id
+    (the same leaked line found in history stays the same finding). The snippet
+    is already masked by mask_line(), so no secret value is ever hashed or stored.
+    """
+    snippet = re.sub(r"\s+", " ", f.snippet).strip()
+    raw = "\0".join((f.rule.id, f.file.replace("\\", "/"), snippet))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def baseline_entries(findings: List[Finding]) -> List[dict]:
+    seen: Dict[str, dict] = {}
+    for f in findings:
+        if f.rule.kind == "rsa":  # informational inventory, never fails a build
+            continue
+        e = seen.setdefault(fingerprint(f), {"fingerprint": fingerprint(f), "rule": f.rule.id,
+                                             "file": f.file, "count": 0})
+        e["count"] += 1
+    return sorted(seen.values(), key=lambda e: (e["file"], e["rule"], e["fingerprint"]))
+
+
+def write_baseline(path: str, findings: List[Finding]) -> int:
+    entries = baseline_entries(findings)
+    body = {"tool": "secscan", "baseline_version": BASELINE_VERSION, "findings": entries}
+    Path(path).write_text(json.dumps(body, indent=2, ensure_ascii=False) + "\n", "utf-8")
+    return sum(e["count"] for e in entries)
+
+
+def load_baseline(path: str) -> Dict[str, int]:
+    try:
+        data = json.loads(Path(path).read_text("utf-8"))
+        return {e["fingerprint"]: int(e.get("count", 1)) for e in data["findings"]}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise ValueError(f"cannot read baseline {path}: {e}")
+
+
+def apply_baseline(findings: List[Finding], known: Dict[str, int]) -> Tuple[List[Finding], int]:
+    """Return (new findings, number suppressed). A known fingerprint hides up to
+    its recorded count, so an additional copy of a known line shows up as new."""
+    left = dict(known)
+    new: List[Finding] = []
+    suppressed = 0
+    for f in sorted(findings, key=lambda f: (f.file, f.line, f.rule.id)):
+        fp = fingerprint(f)
+        if f.rule.kind != "rsa" and left.get(fp, 0) > 0:
+            left[fp] -= 1
+            suppressed += 1
+        else:
+            new.append(f)
+    return new, suppressed
+
+
 # ============================================================================ commands
 def cmd_scan(a) -> int:
     root = Path(a.path).resolve()
     if not root.is_dir():
         print(f"secscan: not a directory: {root}", file=sys.stderr)
         return 2
+    known: Optional[Dict[str, int]] = None
+    if a.baseline and not a.write_baseline:
+        try:
+            known = load_baseline(a.baseline)
+        except ValueError as e:
+            print(f"secscan: {e}", file=sys.stderr)
+            return 2
     findings, meta = scan(root, a)
+    if a.write_baseline:
+        n = write_baseline(a.write_baseline, findings)
+        print(f"Baseline written: {a.write_baseline} ({n} finding(s)); only new findings will be reported from now on.",
+              file=sys.stderr)
+        known = load_baseline(a.write_baseline)
+    if known is not None:
+        findings, suppressed = apply_baseline(findings, known)
+        meta["baseline"] = {"file": a.write_baseline or a.baseline, "suppressed": suppressed, "new": 0}
     floor = RANK[a.min_severity]
     findings = [f for f in findings if RANK[f.sev] <= floor or f.rule.kind == "rsa"]
+    if known is not None:
+        meta["baseline"]["new"] = len([f for f in findings if f.rule.kind != "rsa"])
     fmt = a.format
     if a.output:
         ext = Path(a.output).suffix.lower()
@@ -773,6 +855,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--history-commits", type=int, default=2000, help="max commits for --history (default 2000)")
     s.add_argument("--staged", action="store_true", help="scan only staged files (for pre-commit)")
     s.add_argument("--exclude", action="append", help="glob to skip (repeatable); also see .secscanignore")
+    s.add_argument("--baseline", metavar="FILE", help="hide findings recorded in this baseline file; exit code uses new findings only")
+    s.add_argument("--write-baseline", metavar="FILE", help="record all current findings in FILE (then report as if it were the baseline)")
     s.add_argument("--no-rsa", dest="rsa", action="store_false", help="skip the RSA inventory")
     s.add_argument("-q", "--quiet", action="store_true", help="print nothing unless something fails")
     s.set_defaults(func=cmd_scan, rsa=True)

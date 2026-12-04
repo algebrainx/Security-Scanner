@@ -71,6 +71,10 @@ Die Nummern verweisen auf [docs/CHECKLIST-198.md](docs/CHECKLIST-198.md).
 **Fehlalarme unterdrücken:** `secscan:ignore` als Kommentar in der Zeile · Pfade in `.secscanignore` (eine Glob-Zeile pro Eintrag) ·
 `--exclude`, `--min-severity`, `--fail-on`, `--no-rsa`.
 
+**Bekannte Funde ausblenden (Baseline):** `python secscan.py --write-baseline .secscan-baseline.json` einmal ausführen und committen, danach
+`python secscan.py --baseline .secscan-baseline.json`: bekannte Funde (Fingerprint aus Regel-ID + Datei + maskiertem Snippet, ohne Zeilennummer, ohne Secret-Werte)
+werden ausgeblendet, nur neue Funde bestimmen den Exit-Code. Funktioniert mit `--history` und `--staged`; Details in der englischen README.
+
 ## KI-Audit
 
 `skills/security-audit/references/audit-prompt.md` ist ein ausführlicher Prompt: erst Bedrohungsmodell, dann alle 198 Punkte
