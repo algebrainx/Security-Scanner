@@ -1,0 +1,51 @@
+name: Security-Scanner
+description: Scan a repository for leaked secrets, insecure code and bad configuration (zero dependencies).
+author: algebrainx
+branding:
+  icon: shield
+  color: red
+inputs:
+  path:
+    description: Directory to scan
+    default: "."
+  fail-on:
+    description: Fail the job at or above this severity (critical, high, medium, low, none)
+    default: high
+  history:
+    description: Also scan the full git history (needs fetch-depth 0)
+    default: "false"
+  upload-sarif:
+    description: Upload results to GitHub code scanning
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Scan
+      shell: bash
+      env:
+        SCAN_PATH: ${{ inputs.path }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        HISTORY: ${{ inputs.history }}
+      run: |
+        EXTRA=""
+        if [ "$HISTORY" = "true" ]; then EXTRA="--history"; fi
+        python "${{ github.action_path }}/secscan.py" scan "$SCAN_PATH" $EXTRA --fail-on none -o secscan-report.sarif
+        python "${{ github.action_path }}/secscan.py" scan "$SCAN_PATH" $EXTRA --fail-on none -o "$GITHUB_STEP_SUMMARY" -q || true
+        set +e
+        python "${{ github.action_path }}/secscan.py" scan "$SCAN_PATH" $EXTRA --fail-on "$FAIL_ON" > secscan-result.txt
+        echo $? > secscan-exit.txt
+    - name: Upload SARIF
+      if: inputs.upload-sarif == 'true'
+      uses: github/codeql-action/upload-sarif@v3
+      continue-on-error: true
+      with:
+        sarif_file: secscan-report.sarif
+        category: secscan
+    - name: Enforce threshold
+      shell: bash
+      run: |
+        cat secscan-result.txt
+        exit "$(cat secscan-exit.txt)"

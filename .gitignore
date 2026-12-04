@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+secscan-report.*
+.env
+.env.*
+!.env.example
+.venv/
+venv/
