@@ -14,6 +14,9 @@ inputs:
   history:
     description: Also scan the full git history (needs fetch-depth 0)
     default: "false"
+  baseline:
+    description: Baseline file (created with --write-baseline); findings recorded in it are hidden and only new ones fail the job
+    default: ""
   upload-sarif:
     description: Upload results to GitHub code scanning
     default: "true"
@@ -29,9 +32,11 @@ runs:
         SCAN_PATH: ${{ inputs.path }}
         FAIL_ON: ${{ inputs.fail-on }}
         HISTORY: ${{ inputs.history }}
+        BASELINE: ${{ inputs.baseline }}
       run: |
         EXTRA=""
         if [ "$HISTORY" = "true" ]; then EXTRA="--history"; fi
+        if [ -n "$BASELINE" ]; then EXTRA="$EXTRA --baseline $BASELINE"; fi
         python "${{ github.action_path }}/secscan.py" scan "$SCAN_PATH" $EXTRA --fail-on none -o secscan-report.sarif
         python "${{ github.action_path }}/secscan.py" scan "$SCAN_PATH" $EXTRA --fail-on none -o "$GITHUB_STEP_SUMMARY" -q || true
         set +e
