@@ -1,0 +1,5 @@
+# Rule definitions and docs contain the very patterns they detect.
+secscan.py
+docs/
+skills/
+tests/
