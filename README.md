@@ -142,6 +142,17 @@ python secscan.py .   # the repo scans itself in CI
 
 Adding a rule is one `rule(...)` call in `secscan.py`; tests build their fixtures at runtime, so no fake secrets live in the repo.
 
+## Docker
+
+A ready-made image is published on the GitHub Container Registry:
+
+```sh
+docker run --rm -v "$PWD:/work" ghcr.io/algebrainx/security-scanner .
+```
+
+The image contains only Python and this tool, runs as a non-root user and needs no network access.
+Build it yourself with `docker build -t security-scanner .`.
+
 ## License
 
 MIT © 2026 Imad Abu Shammah. Bundled `rsa-watch` skill: MIT © 2026 Chris Fusillo.
