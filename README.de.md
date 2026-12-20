@@ -69,7 +69,7 @@ Die Nummern verweisen auf [docs/CHECKLIST-198.md](docs/CHECKLIST-198.md).
 * **Echtes Secret gefunden? Zuerst rotieren.** Aus dem Code löschen reicht nicht – es bleibt in der Git-Historie.
 
 **Fehlalarme unterdrücken:** `secscan:ignore` als Kommentar in der Zeile · Pfade in `.secscanignore` (eine Glob-Zeile pro Eintrag) ·
-`--exclude`, `--min-severity`, `--fail-on`, `--no-rsa`.
+`--exclude`, `--min-severity`, `--fail-on`, `--disable COD-007,CFG-002` (Regeln per ID abschalten, siehe `secscan rules` oder `secscan rules --json`), `--no-rsa`.
 
 **Bekannte Funde ausblenden (Baseline):** `python secscan.py --write-baseline .secscan-baseline.json` einmal ausführen und committen, danach
 `python secscan.py --baseline .secscan-baseline.json`: bekannte Funde (Fingerprint aus Regel-ID + Datei + maskiertem Snippet, ohne Zeilennummer, ohne Secret-Werte)

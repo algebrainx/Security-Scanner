@@ -158,6 +158,35 @@ class Cli(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
 
 
+class DisableRules(unittest.TestCase):
+    def ids(self, d, *extra):
+        return {f["rule"] if "rule" in f else f["id"] for f in scan_json(d, *extra)["findings"]}
+
+    def test_disable_hides_rule_and_accepts_lists_and_case(self):
+        d = make_repo({"cfg.py": f'TOKEN = "{GH}"\nimport requests\nrequests.get(u, verify=False)\n'})
+        before = self.ids(d)
+        self.assertIn("SEC-002", before)
+        self.assertIn("COD-007", before)
+        after = self.ids(d, "--disable", "sec-002, COD-007")
+        self.assertNotIn("SEC-002", after)
+        self.assertNotIn("COD-007", after)
+        after = self.ids(d, "--disable", "SEC-002", "--disable", "COD-007")
+        self.assertFalse({"SEC-002", "COD-007"} & after)
+
+    def test_unknown_rule_is_usage_error(self):
+        d = make_repo({"a.py": "x = 1\n"})
+        code, out = run_cli("scan", str(d), "--disable", "NOPE-999")
+        self.assertEqual(code, 2)
+        self.assertIn("NOPE-999", out)
+
+    def test_rules_json(self):
+        code, out = run_cli("rules", "--json")
+        data = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertIn("SEC-002", {r["id"] for r in data})
+        self.assertEqual(set(data[0]), {"id", "severity", "kind", "title", "checklist"})
+
+
 class Baseline(unittest.TestCase):
     ENV = ["-c", "user.name=t", "-c", "user.email=t@example.com"]
 

@@ -94,7 +94,7 @@ The checklist numbers refer to [docs/CHECKLIST-198.md](docs/CHECKLIST-198.md), t
 * Per line: add `secscan:ignore` in a comment on that line.
 * Per path: list globs in a `.secscanignore` file in the repo root (one per line, `dir/` for folders).
 * Known findings in bulk: a [baseline file](#baseline-hide-known-findings-fail-only-on-new-ones).
-* Per run: `--exclude "legacy/*"`, `--min-severity medium`, `--fail-on critical`, `--no-rsa`.
+* Per run: `--exclude "legacy/*"`, `--min-severity medium`, `--fail-on critical`, `--disable COD-007,CFG-002` (skip rules by id, see `secscan rules` or `secscan rules --json`), `--no-rsa`.
 
 ### Baseline: hide known findings, fail only on new ones
 

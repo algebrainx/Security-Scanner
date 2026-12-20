@@ -450,6 +450,21 @@ def scan_history(root: Path, max_commits: int, ignore_pats: List[str]) -> List[F
     return found
 
 
+def parse_rule_ids(values: Iterable[str]) -> set:
+    """["cod-007, SEC-002", "CFG-002"] -> {"COD-007", "SEC-002", "CFG-002"}; unknown ids are an error."""
+    known = {r.id for r in RULES}
+    ids = set()
+    for v in values:
+        for part in v.split(","):
+            part = part.strip().upper()
+            if not part:
+                continue
+            if part not in known:
+                raise ValueError(f"unknown rule id: {part} (see 'secscan rules')")
+            ids.add(part)
+    return ids
+
+
 def scan(root: Path, args) -> Tuple[List[Finding], dict]:
     git = is_git(root)
     staged = bool(args.staged and git)
@@ -470,7 +485,8 @@ def scan(root: Path, args) -> Tuple[List[Finding], dict]:
             cache[rel] = read_text(root, rel, staged)
         return cache[rel]
 
-    rules = [r for r in RULES if r.pattern and (args.rsa or r.kind != "rsa")]
+    disabled = getattr(args, "disabled", set())
+    rules = [r for r in RULES if r.pattern and r.id not in disabled and (args.rsa or r.kind != "rsa")]
     findings: List[Finding] = []
     scanned = 0
     for rel in files:
@@ -483,7 +499,7 @@ def scan(root: Path, args) -> Tuple[List[Finding], dict]:
         findings += scan_text(rel, txt, rules)
         if len(cache) > 300:
             cache.clear()
-    findings += file_level(root, files, tracked, git, text_of)
+    findings += [f for f in file_level(root, files, tracked, git, text_of) if f.rule.id not in disabled]
     if args.history and git and not staged:
         findings += scan_history(root, args.history_commits, ign)
     meta = {"root": str(root), "git": git, "files_total": len(files), "files_scanned": scanned,
@@ -697,6 +713,11 @@ def cmd_scan(a) -> int:
         except ValueError as e:
             print(f"secscan: {e}", file=sys.stderr)
             return 2
+    try:
+        a.disabled = parse_rule_ids(a.disable)
+    except ValueError as e:
+        print(f"secscan: {e}", file=sys.stderr)
+        return 2
     findings, meta = scan(root, a)
     if a.write_baseline:
         n = write_baseline(a.write_baseline, findings)
@@ -832,7 +853,11 @@ def cmd_skill(a) -> int:
     return 0
 
 
-def cmd_rules(_a) -> int:
+def cmd_rules(a) -> int:
+    if getattr(a, "json", False):
+        print(json.dumps([{"id": r.id, "severity": r.sev, "kind": r.kind, "title": r.title, "checklist": r.ref}
+                          for r in sorted(RULES, key=lambda r: (RANK[r.sev], r.id))], indent=2))
+        return 0
     for r in sorted(RULES, key=lambda r: (RANK[r.sev], r.id)):
         print(f"{r.id}  {r.sev:<8} {r.kind:<6} {r.title}  [checklist {r.ref}]")
     print(f"\n{len(RULES)} rules")
@@ -857,6 +882,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--exclude", action="append", help="glob to skip (repeatable); also see .secscanignore")
     s.add_argument("--baseline", metavar="FILE", help="hide findings recorded in this baseline file; exit code uses new findings only")
     s.add_argument("--write-baseline", metavar="FILE", help="record all current findings in FILE (then report as if it were the baseline)")
+    s.add_argument("--disable", action="append", default=[], metavar="IDS",
+                   help="comma-separated rule ids to skip, e.g. COD-007,CFG-002 (repeatable)")
     s.add_argument("--no-rsa", dest="rsa", action="store_false", help="skip the RSA inventory")
     s.add_argument("-q", "--quiet", action="store_true", help="print nothing unless something fails")
     s.set_defaults(func=cmd_scan, rsa=True)
@@ -884,6 +911,7 @@ def build_parser() -> argparse.ArgumentParser:
     sk.set_defaults(func=cmd_skill)
 
     r = sub.add_parser("rules", help="list all built-in rules")
+    r.add_argument("--json", action="store_true", help="machine-readable output")
     r.set_defaults(func=cmd_rules)
     return p
 
